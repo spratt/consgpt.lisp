@@ -72,11 +72,24 @@ To be implemented. Runs on the unknown tokens from Pass 1 to assign IDs to user-
 
 The symbol-level pass covers ~124 fixed tokens. BPE over user-defined identifiers, numbers, and strings should add roughly 200-500 subword tokens depending on the training corpus. Estimated total: **~300-600 tokens**, compared to GPT-2's 50,257. This small vocabulary directly reduces embedding and output matrix dimensions.
 
+### Module structure
+
+The tokenizer is split into four reusable modules:
+
+| File | Purpose |
+|---|---|
+| `preprocess.lisp` | Text preprocessing (`strip-comment-lines`) |
+| `lexer.lisp` | Generic CL lexer (`tokenize`: text → list of token strings) |
+| `symbol-tokenizer.lisp` | Vocabulary registration (populates `*vocab*` with fixed IDs) |
+| `run-tokenizer.lisp` | CLI entry point — loads the three modules above |
+
+Each module is a plain `.lisp` file with no dependencies on the others (except `run-tokenizer.lisp` which loads all three). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory. This allows future scripts (e.g., a BPE trainer) to reuse `lexer.lisp` and `symbol-tokenizer.lisp` by loading them the same way.
+
 ## 5. Model size
 
 To be determined. Total vocabulary size (~300-600 tokens after both tokenizer passes) determines the embedding and output matrix dimensions. The remaining architectural decisions (n_embd, n_layer, n_head, context length) will determine the total parameter count, which in turn determines whether CPU-only training is feasible.
 
-## 5. Training data
+## 6. Training data
 
 The training corpus will include:
 - The consgpt.lisp training pipeline itself
