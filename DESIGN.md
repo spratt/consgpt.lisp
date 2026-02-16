@@ -1,0 +1,86 @@
+# Design Decisions
+
+## 1. Why Common Lisp?
+
+The implementation language is also the training data — the LLM learns to generate code by reading its own training pipeline. This self-hosting constraint means the language choice directly affects both vocabulary size and training performance.
+
+We evaluated four candidates by implementing Karpathy's microgpt (a complete GPT with autograd, training, and inference) in each:
+
+| Language | Vocabulary | CPU time (microgpt) | GPU path |
+|---|---|---|---|
+| R7RS Scheme + 4 SRFIs | 495 | 170s (CHICKEN), 319s (Chibi) | None |
+| Common Lisp (SBCL) | 978 | 12s | Limited (CFFI) |
+| Clojure + Java interop | ~742 + unbounded Java | 129s | Yes (DJL/PyTorch JNI) |
+| Python | Large | 90s | Yes (PyTorch native) |
+
+### Eliminated options
+
+**Python** was eliminated for vocabulary size. Python's grammar, builtins, and standard library are far larger than any Lisp. Since vocabulary size directly determines embedding and output matrix dimensions, a smaller vocabulary means fewer parameters, faster training, and a more tractable model.
+
+**R7RS Scheme** has the smallest vocabulary (495 identifiers) but unacceptable performance. Even compiled with CHICKEN (Scheme-to-C), it is 14x slower than SBCL. Training anything beyond a toy model on CPU would be impractical.
+
+**Clojure** offers GPU access via the JVM (DJL wrapping PyTorch), but Java interop is a double-edged sword. microgpt.clj needed 17 Java identifiers (Random, IdentityHashMap, Math/pow, etc.). A GPU training pipeline using DJL would add 50-100+ more (NDManager, NDArray, .matMul, etc.), bringing the effective vocabulary to ~850-900 — approaching Common Lisp's 978. At that point Clojure's only advantage (GPU) comes at the cost of an open-ended, unenumerable vocabulary.
+
+### Why Common Lisp wins
+
+- **Closed vocabulary**: the ANSI standard defines exactly 978 symbols in the COMMON-LISP package. Unlike Clojure's Java interop, this is fully enumerable.
+- **Performance**: SBCL compiles to native machine code and ran microgpt 7x faster than Python, without any GPU. Typed `defstruct` slots and specialized `double-float` arrays avoid boxing overhead.
+- **Self-hosting**: the training code is idiomatic Common Lisp. No FFI calls leak into the vocabulary the model learns from. Infrastructure (OpenBLAS via CFFI for matrix operations) stays outside the training dataset.
+- **GPU deferral**: CPU-only training may be sufficient depending on model size. If GPU becomes necessary, it can be added via CFFI without changing the CL code the model trains on.
+
+## 2. Vocabulary
+
+The ANSI Common Lisp standard defines 978 external symbols in the COMMON-LISP package. This is the full vocabulary the LLM needs to learn — every valid identifier in the language.
+
+microgpt.lisp used only 67 of these 978 symbols to implement a complete Transformer with autograd, training, and inference. The full 978 includes symbols for conditions, CLOS, the format DSL, pathnames, and other features that a code-generating model would need to produce real programs.
+
+Additional libraries (if needed) would expand the vocabulary. The design goal is to stay within the 978-symbol standard as much as possible.
+
+## 3. Self-hosting
+
+The training pipeline is written in Common Lisp and serves double duty: it trains the model AND is part of the training dataset. The model learns to write CL by reading (among other things) its own training code.
+
+This means the training code must be idiomatic CL — no FFI calls, no external DSLs, no code that the model couldn't learn to write itself. Performance-critical infrastructure (BLAS bindings, file I/O wrappers) should be isolated from the code the model trains on.
+
+## 4. Tokenization
+
+The 978 CL symbols are identifiers, not a complete tokenization. A real program also contains syntax characters (`(`, `)`, `'`, `` ` ``, `,`, `#'`, `#\`, `#(`), user-defined names, number literals, string literals, and keywords. We use a two-pass tokenizer:
+
+### Pass 1: Symbol-level tokenizer
+
+Assigns fixed integer IDs to every token with a known, closed form:
+
+| Category | Count | Examples |
+|---|---|---|
+| Syntax tokens | 10 | `(` `)` `'` `` ` `` `,` `,@` `.` `#'` `#\` `#(` |
+| CL standard symbols | ~67 used so far | `DEFUN` `LET` `LOOP` `MAPCAR` `FORMAT` ... |
+| LOOP keywords | ~15 | `FOR` `FROM` `COLLECT` `DO` `BELOW` ... |
+| Common keywords | ~12 | `:TEST` `:TYPE` `:INITIAL-VALUE` ... |
+| Character names | 3 | `SPACE` `TAB` `NEWLINE` |
+
+Comments are stripped in preprocessing (both full-line `;` comments and inline `;` comments). Block comments (`#|...|#`) are skipped by the lexer with proper nesting support.
+
+Tokens not in the vocabulary — user-defined names, numbers, and string literals — are emitted as raw strings for the next pass.
+
+Tested against microgpt.lisp: **70.1% of tokens** (1743/2486) received fixed IDs. The remaining 29.9% (743 tokens) are user-defined names (~100 unique), number literals (~20 unique), and string literals (~15 unique).
+
+### Pass 2: BPE (byte-pair encoding)
+
+To be implemented. Runs on the unknown tokens from Pass 1 to assign IDs to user-defined names, numbers, and strings via learned subword merges.
+
+### Estimated total vocabulary
+
+The symbol-level pass covers ~124 fixed tokens. BPE over user-defined identifiers, numbers, and strings should add roughly 200-500 subword tokens depending on the training corpus. Estimated total: **~300-600 tokens**, compared to GPT-2's 50,257. This small vocabulary directly reduces embedding and output matrix dimensions.
+
+## 5. Model size
+
+To be determined. Total vocabulary size (~300-600 tokens after both tokenizer passes) determines the embedding and output matrix dimensions. The remaining architectural decisions (n_embd, n_layer, n_head, context length) will determine the total parameter count, which in turn determines whether CPU-only training is feasible.
+
+## 5. Training data
+
+The training corpus will include:
+- The consgpt.lisp training pipeline itself
+- Common Lisp source code (libraries, examples, real programs)
+- The exact composition is to be determined
+
+The corpus should cover enough of the 978-symbol vocabulary that the model learns the full language, not just the subset used in the training pipeline.
