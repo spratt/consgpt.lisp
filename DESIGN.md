@@ -76,7 +76,20 @@ Tested against microgpt.lisp: **70.1% of tokens** (1743/2486) received fixed IDs
 
 ### Pass 2: BPE (byte-pair encoding)
 
-To be implemented. Runs on the unknown tokens from Pass 1 to assign IDs to user-defined names, numbers, and strings via learned subword merges.
+Runs on the unknown tokens from Pass 1 to assign IDs to user-defined names, numbers, and strings via learned subword merges.
+
+**Training** (`train-bpe.lisp`): Reads a CL source corpus, runs Pass 1, collects the unknown tokens, and learns merge rules using the standard BPE algorithm:
+
+1. Split each unknown token into single characters: `"DEFUN"` → `("D" "E" "F" "U" "N")`
+2. Count all adjacent pairs weighted by token frequency across the corpus
+3. Merge the most frequent pair into a new symbol everywhere
+4. Repeat until the target number of merges is reached (default 300) or no pairs remain
+
+The learned merge rules are saved to `merges.lisp` as a single S-expression (a list of `(left right)` pairs in merge order).
+
+**Encoding** (`bpe.lisp`): Given a token and the learned merges, splits the token into characters, applies each merge rule in order, and maps the resulting subwords to integer IDs. BPE IDs start from 1016 (after the symbol-level vocabulary). A `<UNK>` fallback token handles characters not seen during training.
+
+**Integration**: `run-tokenizer.lisp` loads `merges.lisp` if present (via `probe-file`) and applies BPE to any token not recognized by Pass 1. The summary reports Pass 1 coverage, BPE coverage, and remaining unknowns separately.
 
 ### Estimated total vocabulary
 
@@ -91,9 +104,11 @@ The tokenizer is split into four reusable modules:
 | `preprocess.lisp` | Text preprocessing (`strip-comment-lines`) |
 | `lexer.lisp` | Generic CL lexer (`tokenize`: text → list of token strings) |
 | `symbol-tokenizer.lisp` | Vocabulary registration (populates `*vocab*` with fixed IDs) |
-| `run-tokenizer.lisp` | CLI entry point — loads the three modules above |
+| `run-tokenizer.lisp` | CLI entry point — loads all modules, applies BPE if merges available |
+| `bpe.lisp` | BPE training, encoding, and merge persistence |
+| `train-bpe.lisp` | CLI entry point — trains BPE merges from a corpus |
 
-Each module is a plain `.lisp` file with no dependencies on the others (except `run-tokenizer.lisp` which loads all three). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory. This allows future scripts (e.g., a BPE trainer) to reuse `lexer.lisp` and `symbol-tokenizer.lisp` by loading them the same way.
+Each module is a plain `.lisp` file with no dependencies on the others (except CLI scripts which load the modules they need). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory.
 
 ## 6. Testing
 

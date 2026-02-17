@@ -1,31 +1,10 @@
-;;; test.lisp — Minimal test harness and tests for the tokenizer
-;;; Usage: sbcl --script test.lisp
+;;; symbol-tokenizer-test.lisp — Tests for preprocessor, lexer, and vocabulary
+;;; Usage: sbcl --script symbol-tokenizer-test.lisp
 
 (load (merge-pathnames "preprocess.lisp" *load-truename*))
 (load (merge-pathnames "lexer.lisp" *load-truename*))
 (load (merge-pathnames "symbol-tokenizer.lisp" *load-truename*))
-
-;;; ===== Test harness =====
-
-(defvar *tests-run* 0)
-(defvar *tests-passed* 0)
-(defvar *tests-failed* 0)
-
-(defun test-equal (name expected actual)
-  (incf *tests-run*)
-  (if (equal expected actual)
-      (incf *tests-passed*)
-      (progn
-        (incf *tests-failed*)
-        (format t "FAIL: ~A~%  expected: ~S~%  actual:   ~S~%" name expected actual))))
-
-(defun test-true (name value)
-  (incf *tests-run*)
-  (if value
-      (incf *tests-passed*)
-      (progn
-        (incf *tests-failed*)
-        (format t "FAIL: ~A~%  expected truthy, got: ~S~%" name value))))
+(load (merge-pathnames "test-harness.lisp" *load-truename*))
 
 ;;; ===== Preprocessor tests =====
 
@@ -255,5 +234,4 @@
 
 ;;; ===== Summary =====
 
-(format t "~%~D tests run, ~D passed, ~D failed~%"
-        *tests-run* *tests-passed* *tests-failed*)
+(test-summary)

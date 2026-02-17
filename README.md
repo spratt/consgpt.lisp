@@ -10,7 +10,7 @@ See [DESIGN.md](DESIGN.md) for design decisions and rationale.
 
 ## Symbol tokenizer
 
-The symbol-level tokenizer assigns fixed integer IDs to known CL symbols, syntax tokens, and keywords. Unknown tokens (user-defined names, numbers, strings) are emitted as raw strings for a future BPE pass.
+The symbol-level tokenizer assigns fixed integer IDs to known CL symbols, syntax tokens, and keywords. Unknown tokens (user-defined names, numbers, strings) are passed to BPE if trained merges are available.
 
 ```
 cat <input-file> | sbcl --script run-tokenizer.lisp
@@ -19,16 +19,28 @@ cat <input-file> | sbcl --script run-tokenizer.lisp
 Output format:
 
 ```
-  ID  TOKEN      — known token with its integer ID
-   ?  TOKEN      — unknown token (raw string for BPE)
+  ID  TOKEN              — known token with its integer ID (Pass 1)
+ BPE  TOKEN  -> ID ...   — token encoded by BPE (Pass 2)
+   ?  TOKEN              — unknown token (no BPE or partial coverage)
 ```
 
-A summary with coverage statistics and unknown token frequencies is printed at the end.
+A summary with coverage statistics is printed at the end.
+
+## BPE training
+
+Train byte-pair encoding merges on a CL source corpus:
+
+```
+cat <training-files> | sbcl --script train-bpe.lisp
+```
+
+This writes `merges.lisp` which `run-tokenizer.lisp` loads automatically when present. The default is 300 merges (editable in `train-bpe.lisp`).
 
 ## Tests
 
 ```
-sbcl --script test.lisp
+sbcl --script symbol-tokenizer-test.lisp
+sbcl --script bpe-test.lisp
 ```
 
 ## Related projects
