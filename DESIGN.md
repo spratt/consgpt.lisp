@@ -91,9 +91,16 @@ The learned merge rules are saved to `bpe-cache.sexp` as a single S-expression (
 
 **Integration**: `run-tokenizer.lisp` loads `bpe-cache.sexp` if present (via `probe-file`) and applies BPE to any token not recognized by Pass 1. The summary reports Pass 1 coverage, BPE coverage, and remaining unknowns separately.
 
-### Estimated total vocabulary
+### Total vocabulary
 
-The symbol-level pass covers ~124 fixed tokens. BPE over user-defined identifiers, numbers, and strings should add roughly 200-500 subword tokens depending on the training corpus. Estimated total: **~300-600 tokens**, compared to GPT-2's 50,257. This small vocabulary directly reduces embedding and output matrix dimensions.
+| Component | Count |
+|---|---|
+| Symbol-level (Pass 1) | 1,016 |
+| BPE subwords (Pass 2) | 365 |
+| BOS token | 1 |
+| **Total** | **1,382** |
+
+This is 36x smaller than GPT-2's 50,257, directly reducing embedding and output matrix dimensions.
 
 ### Module structure
 
@@ -128,7 +135,7 @@ Tests are split by subsystem:
 
 ## 7. Model size
 
-Our vocabulary (~1,400 tokens) is 36x smaller than GPT-2's (50,257). This directly shrinks the embedding and output matrices — the two largest parameter consumers — making much smaller models viable.
+Our vocabulary (1,382 tokens) is 36x smaller than GPT-2's (50,257). This directly shrinks the embedding and output matrices — the two largest parameter consumers — making much smaller models viable.
 
 Total parameters = VE + BE + L(12E² + 4E) + 2E, where V = vocab size, E = embedding dimension, B = context length, L = layers. Weight tying (`lm_head` shares weights with `wte`) saves an additional VE parameters.
 
@@ -147,7 +154,7 @@ microgpt.lisp trained 4.2K parameters in ~12 seconds on SBCL with no BLAS. Rough
 
 ### Chosen configuration: Tiny
 
-Starting with Tiny (~205K parameters, CPU-only). This should train in minutes on SBCL, giving fast iteration on the architecture before scaling up. Can move to Small (~1M) once the pipeline is validated.
+Starting with Tiny (203,136 parameters measured, CPU-only). Each 100-step training run completes in ~10 minutes on SBCL with a 16GB heap, giving fast iteration on the architecture before scaling up.
 
 ### Training hyperparameters
 
@@ -164,7 +171,19 @@ The following values differ from microgpt.lisp and have not yet been tuned. They
 | Init scale | 0.02 | 0.08 | GPT-2 convention for larger embeddings |
 | Inference samples | 5 | 20 | Fewer samples for initial testing |
 
-All of these are candidates for tuning once the training pipeline is stable.
+### Early observations
+
+With a ~13K token corpus (the consgpt.lisp codebase itself) and 100 training steps at sequence length 32:
+
+- **Loss**: Drops from ~7.2 (random guessing over 1,382 tokens) to the 4–5 range, but remains noisy with large step-to-step variance.
+- **Coverage**: 100 steps × 32 tokens = 3,200 tokens trained on — only ~25% of the corpus. The model hasn't seen the full training data even once.
+- **Inference**: Output is token soup. Specific patterns observed at temperature 0.8:
+  - Parentheses appear frequently and sometimes in plausible nesting patterns, but do not form valid S-expressions.
+  - High-frequency project identifiers dominate: `VAL-DATA`, `*BPE-VOCAB*`, `GETHASH`, `PAIR`, `CHARS`, `*NEXT-ID*`, `:LOCAL-GRADS`, `:CHILDREN`.
+  - Common CL symbols appear (`DEFUN`, `LET`, `SETF`, `DOLIST`, `IF`, `LAMBDA`, `MAPCAR`) but are not placed in syntactically valid positions.
+  - Rare CL symbols from the full 978-symbol vocabulary appear at random (`LEAST-NEGATIVE-NORMALIZED-SHORT-FLOAT`, `PPRINT-TABULAR`, `BROADCAST-STREAM-STREAMS`) — the model has not yet learned their low frequency.
+  - The model has learned roughly what tokens exist but not how they combine.
+- **Checkpoint size**: ~13MB for the Tiny config.
 
 ## 8. Autograd
 
@@ -204,7 +223,7 @@ Training state is persisted to `model-cache.sexp` so that training can be stoppe
 
 ### Format
 
-The checkpoint is a sequence of five S-expressions read with `(read stream)`: step number, config list, weights alist, adam-m list, adam-v list. Double-floats are written with `*print-readably*` to preserve full precision on round-trip. Estimated file size: ~15MB for the Tiny config.
+The checkpoint is a sequence of five S-expressions read with `(read stream)`: step number, config list, weights alist, adam-m list, adam-v list. Double-floats are written with `*print-readably*` to preserve full precision on round-trip. File size: ~13MB for the Tiny config.
 
 Parameters are flattened in sorted state-dict key order (enforced in `init-model`) so the Adam arrays have a deterministic mapping to weights across save/load.
 
@@ -218,6 +237,6 @@ Training and inference are separate scripts:
 
 ## 10. Training data
 
-The current training corpus is the consgpt.lisp codebase itself (`cat *.lisp`), producing ~25K token IDs. This is small but sufficient for validating the pipeline. The model learns to generate code by reading its own source — a self-hosting property.
+The current training corpus is the consgpt.lisp codebase itself (`cat *.lisp`), producing ~13K token IDs. This is small but sufficient for validating the pipeline. The model learns to generate code by reading its own source — a self-hosting property. Generated data files (`.sexp`) are excluded by using a non-`.lisp` extension.
 
-Future corpora should include additional Common Lisp source code (libraries, examples, real programs) to cover more of the 978-symbol vocabulary. The model currently sees only the subset of CL symbols used in the training pipeline.
+The model currently sees only the subset of CL symbols used in the training pipeline.
