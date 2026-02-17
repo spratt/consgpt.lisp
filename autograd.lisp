@@ -89,4 +89,10 @@
       (let ((g (val-grad v)))
         (loop for child in (val-children v)
               for lg in (val-local-grads v)
-              do (incf (val-grad child) (* lg g)))))))
+              do (incf (val-grad child) (* lg g)))))
+    ;; Detach the graph: break all inter-node references so GC can
+    ;; collect intermediate nodes individually instead of tracing
+    ;; the entire DAG as one connected component.
+    (dolist (v topo)
+      (setf (val-children v) nil)
+      (setf (val-local-grads v) nil))))

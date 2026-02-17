@@ -90,7 +90,7 @@
 ;;; ===== Training configuration =====
 
 (defvar *train-seq-len* 32)
-(defvar *num-steps* 20)
+(defvar *num-steps* 100)
 (defvar *learning-rate* 0.001d0)
 (defvar *beta1* 0.9d0)
 (defvar *beta2* 0.999d0)
@@ -117,43 +117,45 @@
         (log (float *vocab-size* 0.0d0)) *vocab-size*)
 
 (dotimes (step *num-steps*)
-  (let* ((batch (get-batch step))
-         (n *train-seq-len*)
-         (cache-keys (make-array *n-layer* :initial-element nil))
-         (cache-vals (make-array *n-layer* :initial-element nil))
-         (losses
-           (loop for pos-id below n
-                 for token-id = (svref batch pos-id)
-                 for target-id = (svref batch (1+ pos-id))
-                 for logits = (gpt token-id pos-id cache-keys cache-vals)
-                 for probs = (softmax logits)
-                 collect (vneg (vlog (nth target-id probs)))))
-         (loss (vmul (vsum losses) (/ 1.0d0 n))))
-    ;; Backward
-    (backward loss)
-    ;; Adam update with linear LR decay
-    (let ((lr-t (* *learning-rate*
-                   (- 1.0d0 (/ (float step 0.0d0)
-                               (float *num-steps* 0.0d0))))))
-      (dotimes (i *num-params*)
-        (let* ((p (svref *params* i))
-               (g (val-grad p))
-               (mi (+ (* *beta1* (aref *adam-m* i))
-                       (* (- 1.0d0 *beta1*) g)))
-               (vi (+ (* *beta2* (aref *adam-v* i))
-                       (* (- 1.0d0 *beta2*) (* g g))))
-               (m-hat (/ mi (- 1.0d0 (expt *beta1*
-                                            (float (1+ step) 0.0d0)))))
-               (v-hat (/ vi (- 1.0d0 (expt *beta2*
-                                            (float (1+ step) 0.0d0))))))
-          (setf (aref *adam-m* i) mi)
-          (setf (aref *adam-v* i) vi)
-          (setf (val-data p)
-                (- (val-data p)
-                   (* lr-t (/ m-hat (+ (sqrt v-hat) *eps-adam*)))))
-          (setf (val-grad p) 0.0d0))))
+  (let ((loss-val 0.0d0))
+    (let* ((batch (get-batch step))
+           (n *train-seq-len*)
+           (cache-keys (make-array *n-layer* :initial-element nil))
+           (cache-vals (make-array *n-layer* :initial-element nil))
+           (losses
+             (loop for pos-id below n
+                   for token-id = (svref batch pos-id)
+                   for target-id = (svref batch (1+ pos-id))
+                   for logits = (gpt token-id pos-id cache-keys cache-vals)
+                   for probs = (softmax logits)
+                   collect (vneg (vlog (nth target-id probs)))))
+           (loss (vmul (vsum losses) (/ 1.0d0 n))))
+      ;; Backward
+      (backward loss)
+      (setf loss-val (val-data loss))
+      ;; Adam update with linear LR decay
+      (let ((lr-t (* *learning-rate*
+                     (- 1.0d0 (/ (float step 0.0d0)
+                                 (float *num-steps* 0.0d0))))))
+        (dotimes (i *num-params*)
+          (let* ((p (svref *params* i))
+                 (g (val-grad p))
+                 (mi (+ (* *beta1* (aref *adam-m* i))
+                         (* (- 1.0d0 *beta1*) g)))
+                 (vi (+ (* *beta2* (aref *adam-v* i))
+                         (* (- 1.0d0 *beta2*) (* g g))))
+                 (m-hat (/ mi (- 1.0d0 (expt *beta1*
+                                              (float (1+ step) 0.0d0)))))
+                 (v-hat (/ vi (- 1.0d0 (expt *beta2*
+                                              (float (1+ step) 0.0d0))))))
+            (setf (aref *adam-m* i) mi)
+            (setf (aref *adam-v* i) vi)
+            (setf (val-data p)
+                  (- (val-data p)
+                     (* lr-t (/ m-hat (+ (sqrt v-hat) *eps-adam*)))))
+            (setf (val-grad p) 0.0d0)))))
     (format t "step ~4D / ~4D | loss ~,4F~%" (1+ step) *num-steps*
-            (val-data loss))))
+            loss-val)))
 
 ;;; ===== Inference =====
 
