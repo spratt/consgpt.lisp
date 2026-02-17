@@ -95,11 +95,19 @@ The tokenizer is split into four reusable modules:
 
 Each module is a plain `.lisp` file with no dependencies on the others (except `run-tokenizer.lisp` which loads all three). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory. This allows future scripts (e.g., a BPE trainer) to reuse `lexer.lisp` and `symbol-tokenizer.lisp` by loading them the same way.
 
-## 6. Model size
+## 6. Testing
+
+Common Lisp has no built-in test framework. The standard provides `assert` and `check-type` for runtime invariants, but nothing for structured test suites with pass/fail reporting.
+
+Rather than pulling in an external library (which would expand the vocabulary), `test.lisp` implements a minimal harness in ~20 lines: two functions (`test-equal`, `test-true`), three counters (`*tests-run*`, `*tests-passed*`, `*tests-failed*`), and a summary line at the end. Failed tests print expected vs. actual values; passing tests are silent.
+
+The test file loads the three tokenizer modules directly and exercises them at every level: preprocessing, lexing, vocabulary registration, and the integrated pipeline. It also verifies that all 978 ANSI CL symbols are present in the vocabulary and that no duplicate IDs exist.
+
+## 7. Model size
 
 To be determined. Total vocabulary size (~300-600 tokens after both tokenizer passes) determines the embedding and output matrix dimensions. The remaining architectural decisions (n_embd, n_layer, n_head, context length) will determine the total parameter count, which in turn determines whether CPU-only training is feasible.
 
-## 7. Training data
+## 8. Training data
 
 The training corpus will include:
 - The consgpt.lisp training pipeline itself

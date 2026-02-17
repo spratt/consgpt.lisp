@@ -25,6 +25,12 @@ Output format:
 
 A summary with coverage statistics and unknown token frequencies is printed at the end.
 
+## Tests
+
+```
+sbcl --script test.lisp
+```
+
 ## Related projects
 
 - [microgpt.lisp](https://github.com/spratt/microgpt.lisp) — Karpathy's microgpt translated to Common Lisp (used as test input for the tokenizer)
