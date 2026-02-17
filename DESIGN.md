@@ -120,7 +120,43 @@ The test file loads the three tokenizer modules directly and exercises them at e
 
 ## 7. Model size
 
-To be determined. Total vocabulary size (~300-600 tokens after both tokenizer passes) determines the embedding and output matrix dimensions. The remaining architectural decisions (n_embd, n_layer, n_head, context length) will determine the total parameter count, which in turn determines whether CPU-only training is feasible.
+Our vocabulary (~1,400 tokens) is 36x smaller than GPT-2's (50,257). This directly shrinks the embedding and output matrices — the two largest parameter consumers — making much smaller models viable.
+
+Total parameters = VE + BE + L(12E² + 4E) + 2E, where V = vocab size, E = embedding dimension, B = context length, L = layers. Weight tying (`lm_head` shares weights with `wte`) saves an additional VE parameters.
+
+### Configurations considered
+
+| Config | E | L | heads | B | V | Params | Memory (Adam) |
+|---|---|---|---|---|---|---|---|
+| microgpt.lisp | 16 | 1 | 4 | 16 | 27 | **4.2K** | ~100 KB |
+| Tiny | 64 | 2 | 4 | 256 | 1,400 | **205K** | ~5 MB |
+| Small | 128 | 4 | 4 | 256 | 1,400 | **1.0M** | ~24 MB |
+| Medium | 256 | 6 | 8 | 512 | 1,400 | **5.2M** | ~125 MB |
+| Large | 512 | 8 | 8 | 512 | 1,400 | **26M** | ~624 MB |
+| GPT-2 Small | 768 | 12 | 12 | 1024 | 50,257 | **124M** | ~3 GB |
+
+microgpt.lisp trained 4.2K parameters in ~12 seconds on SBCL with no BLAS. Rough CPU feasibility estimates: Tiny in minutes, Small in hours, Medium in hours with OpenBLAS, Large likely needs GPU.
+
+### Chosen configuration: Tiny
+
+Starting with Tiny (~205K parameters, CPU-only). This should train in minutes on SBCL, giving fast iteration on the architecture before scaling up. Can move to Small (~1M) once the pipeline is validated.
+
+### Training hyperparameters
+
+The following values differ from microgpt.lisp and have not yet been tuned. They were chosen as starting points based on conventional defaults, not empirical testing.
+
+| Parameter | Value | microgpt value | Rationale |
+|---|---|---|---|
+| `*num-steps*` | 100 | 1000 | Reduced from 1000 pending performance data on larger model |
+| `*train-seq-len*` | 32 | 16 (full context) | Shorter than `block_size` (256) to limit computation graph size |
+| `*learning-rate*` | 0.001 | 0.01 | Lower for larger model (conventional heuristic) |
+| `*beta1*` | 0.9 | 0.85 | Standard Adam default |
+| `*beta2*` | 0.999 | 0.99 | Standard Adam default |
+| `*temperature*` | 0.8 | 0.5 | Inference sampling temperature |
+| Init scale | 0.02 | 0.08 | GPT-2 convention for larger embeddings |
+| Inference samples | 5 | 20 | Fewer samples for initial testing |
+
+All of these are candidates for tuning once the training pipeline is stable.
 
 ## 8. Training data
 

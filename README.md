@@ -36,6 +36,18 @@ cat <training-files> | sbcl --script train-bpe.lisp
 
 This writes `merges.lisp` which `run-tokenizer.lisp` loads automatically when present. The default is 300 merges (editable in `train-bpe.lisp`).
 
+## Training
+
+Train the GPT model on CL source code:
+
+```
+cat <training-files> | sbcl --dynamic-space-size 16384 --script train.lisp
+```
+
+The `--dynamic-space-size 16384` flag increases SBCL's heap to 16GB. The scalar autograd engine builds a computation graph of millions of Value nodes per training step, which exceeds the default 1GB heap.
+
+Training configuration (sequence length, number of steps, learning rate, etc.) can be edited at the top of `train.lisp`.
+
 ## Tests
 
 ```
