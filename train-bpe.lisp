@@ -14,7 +14,7 @@
              (terpri out))))
 
 (let* ((num-merges 300)
-       (output-file (merge-pathnames "merges.lisp" *load-truename*))
+       (output-file (merge-pathnames "bpe-cache.sexp" *load-truename*))
        (text (read-stream *standard-input*))
        (cleaned (strip-comment-lines text))
        (tokens (tokenize cleaned))

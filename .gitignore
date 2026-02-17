@@ -1,5 +1,5 @@
-merges.lisp
-checkpoint.sexp
+bpe-cache.sexp
+model-cache.sexp
 *.FASL
 *.fasl
 *.lisp-temp

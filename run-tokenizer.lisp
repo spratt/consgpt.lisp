@@ -7,7 +7,7 @@
 (load (merge-pathnames "bpe.lisp" *load-truename*))
 
 ;;; Load BPE merges if available
-(let ((merges-path (merge-pathnames "merges.lisp" *load-truename*)))
+(let ((merges-path (merge-pathnames "bpe-cache.sexp" *load-truename*)))
   (when (probe-file merges-path)
     (build-bpe-vocab (load-merges merges-path))))
 

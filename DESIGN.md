@@ -85,11 +85,11 @@ Runs on the unknown tokens from Pass 1 to assign IDs to user-defined names, numb
 3. Merge the most frequent pair into a new symbol everywhere
 4. Repeat until the target number of merges is reached (default 300) or no pairs remain
 
-The learned merge rules are saved to `merges.lisp` as a single S-expression (a list of `(left right)` pairs in merge order).
+The learned merge rules are saved to `bpe-cache.sexp` as a single S-expression (a list of `(left right)` pairs in merge order).
 
 **Encoding** (`bpe.lisp`): Given a token and the learned merges, splits the token into characters, applies each merge rule in order, and maps the resulting subwords to integer IDs. BPE IDs start from 1016 (after the symbol-level vocabulary). A `<UNK>` fallback token handles characters not seen during training.
 
-**Integration**: `run-tokenizer.lisp` loads `merges.lisp` if present (via `probe-file`) and applies BPE to any token not recognized by Pass 1. The summary reports Pass 1 coverage, BPE coverage, and remaining unknowns separately.
+**Integration**: `run-tokenizer.lisp` loads `bpe-cache.sexp` if present (via `probe-file`) and applies BPE to any token not recognized by Pass 1. The summary reports Pass 1 coverage, BPE coverage, and remaining unknowns separately.
 
 ### Estimated total vocabulary
 
@@ -97,26 +97,34 @@ The symbol-level pass covers ~124 fixed tokens. BPE over user-defined identifier
 
 ### Module structure
 
-The tokenizer is split into four reusable modules:
-
 | File | Purpose |
 |---|---|
 | `preprocess.lisp` | Text preprocessing (`strip-comment-lines`) |
 | `lexer.lisp` | Generic CL lexer (`tokenize`: text → list of token strings) |
 | `symbol-tokenizer.lisp` | Vocabulary registration (populates `*vocab*` with fixed IDs) |
-| `run-tokenizer.lisp` | CLI entry point — loads all modules, applies BPE if merges available |
 | `bpe.lisp` | BPE training, encoding, and merge persistence |
-| `train-bpe.lisp` | CLI entry point — trains BPE merges from a corpus |
+| `autograd.lisp` | Scalar computation graph with automatic differentiation |
+| `model.lisp` | GPT architecture: hyperparameters, weight init, forward pass |
+| `checkpoint.lisp` | Save/load model weights and optimizer state |
+| `train.lisp` | CLI — trains the model, saves checkpoints |
+| `infer.lisp` | CLI — generates text from a trained checkpoint |
+| `run-tokenizer.lisp` | CLI — runs tokenizer pipeline with coverage stats |
+| `train-bpe.lisp` | CLI — trains BPE merges from a corpus |
+| `test-harness.lisp` | Minimal test framework (`test-equal`, `test-true`, `test-summary`) |
+| `symbol-tokenizer-test.lisp` | 50 tests: preprocessor, lexer, vocabulary, integration |
+| `bpe-test.lisp` | 24 tests: BPE training, encoding, persistence |
 
-Each module is a plain `.lisp` file with no dependencies on the others (except CLI scripts which load the modules they need). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory.
+Each module is a plain `.lisp` file. Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory.
 
 ## 6. Testing
 
 Common Lisp has no built-in test framework. The standard provides `assert` and `check-type` for runtime invariants, but nothing for structured test suites with pass/fail reporting.
 
-Rather than pulling in an external library (which would expand the vocabulary), `test.lisp` implements a minimal harness in ~20 lines: two functions (`test-equal`, `test-true`), three counters (`*tests-run*`, `*tests-passed*`, `*tests-failed*`), and a summary line at the end. Failed tests print expected vs. actual values; passing tests are silent.
+Rather than pulling in an external library (which would expand the vocabulary), `test-harness.lisp` implements a minimal harness in ~20 lines: two functions (`test-equal`, `test-true`), three counters (`*tests-run*`, `*tests-passed*`, `*tests-failed*`), and a summary line at the end. Failed tests print expected vs. actual values; passing tests are silent.
 
-The test file loads the three tokenizer modules directly and exercises them at every level: preprocessing, lexing, vocabulary registration, and the integrated pipeline. It also verifies that all 978 ANSI CL symbols are present in the vocabulary and that no duplicate IDs exist.
+Tests are split by subsystem:
+- `symbol-tokenizer-test.lisp` (50 tests): preprocessing, lexing, vocabulary registration, integration, and edge cases. Verifies all 978 ANSI CL symbols are present and no duplicate IDs exist.
+- `bpe-test.lisp` (24 tests): character splitting, pair merging, pair counting, BPE training, save/load round-trip, vocabulary construction, and token encoding.
 
 ## 7. Model size
 
@@ -158,11 +166,58 @@ The following values differ from microgpt.lisp and have not yet been tuned. They
 
 All of these are candidates for tuning once the training pipeline is stable.
 
-## 8. Training data
+## 8. Autograd
 
-The training corpus will include:
-- The consgpt.lisp training pipeline itself
-- Common Lisp source code (libraries, examples, real programs)
-- The exact composition is to be determined
+The model uses scalar automatic differentiation, ported from microgpt.lisp. Each number in the computation is a `val` struct node storing:
+- `data`: the scalar value from the forward pass
+- `grad`: d(loss)/d(this node), filled during backward
+- `children`: input nodes that produced this node
+- `local-grads`: d(this node)/d(each child) — the chain rule factors
 
-The corpus should cover enough of the 978-symbol vocabulary that the model learns the full language, not just the subset used in the training pipeline.
+Differentiable operations (`vadd`, `vmul`, `vpow`, `vlog`, `vexp`, `vrelu`) create new `val` nodes whose children point to their inputs. The `backward` function performs a DFS topological sort from the loss node, then walks in reverse, accumulating gradients via the chain rule.
+
+### Memory management
+
+With a 203K-parameter model and sequence length 32, each training step creates millions of `val` nodes (~1GB+). Without intervention, these accumulate across steps and exhaust the heap.
+
+Two measures prevent this:
+
+1. **Graph detachment in `backward`**: After computing all gradients, `backward` walks the topological ordering and nils out `children` and `local-grads` on every node. This breaks the interconnected DAG into isolated nodes that SBCL's GC can sweep individually, rather than tracing millions of connected nodes as one component.
+
+2. **Scoped graph references in the training loop**: The computation graph variables (`loss`, `losses`, `cache-keys`, `cache-vals`) are bound in an inner `let*` whose scope exits before the loss is printed. Only `loss-val` (a plain `double-float`) survives, so no `val` node references persist between steps.
+
+For inference, the KV cache holds `val` nodes that reference their creation graph. After each generated token, `infer.lisp` detaches the KV cache entries (nils out their `children` and `local-grads`) so the computation graph from that position can be collected.
+
+## 9. Checkpointing
+
+Training state is persisted to `model-cache.sexp` so that training can be stopped and resumed, and inference can run from a trained model without retraining.
+
+### What is saved
+
+| Field | Purpose | Needed for |
+|---|---|---|
+| Step number | Adam bias correction, batch selection, display | Training |
+| Hyperparameters | Validation on load (n-embd, n-layer, n-head, block-size, vocab-size) | Both |
+| Weights | `val-data` for every parameter, keyed by state-dict name | Both |
+| Adam first moment (`*adam-m*`) | Optimizer state for smooth resumption | Training |
+| Adam second moment (`*adam-v*`) | Optimizer state for smooth resumption | Training |
+
+### Format
+
+The checkpoint is a sequence of five S-expressions read with `(read stream)`: step number, config list, weights alist, adam-m list, adam-v list. Double-floats are written with `*print-readably*` to preserve full precision on round-trip. Estimated file size: ~15MB for the Tiny config.
+
+Parameters are flattened in sorted state-dict key order (enforced in `init-model`) so the Adam arrays have a deterministic mapping to weights across save/load.
+
+### Train/infer split
+
+Training and inference are separate scripts:
+
+- **`train.lisp`**: Reads training data from stdin, trains the model, saves checkpoints every `*checkpoint-interval*` steps (default 10). On startup, loads `model-cache.sexp` if present and resumes from the saved step. LR decay is relative to the current run; Adam bias correction uses the absolute step count.
+
+- **`infer.lisp`**: Loads a checkpoint and generates text. Does not read from stdin — the vocabulary is fully determined by the tokenizer modules and BPE merges. Does not need `--dynamic-space-size` since inference creates a much smaller computation graph (one token at a time, no backward pass).
+
+## 10. Training data
+
+The current training corpus is the consgpt.lisp codebase itself (`cat *.lisp`), producing ~25K token IDs. This is small but sufficient for validating the pipeline. The model learns to generate code by reading its own source — a self-hosting property.
+
+Future corpora should include additional Common Lisp source code (libraries, examples, real programs) to cover more of the 978-symbol vocabulary. The model currently sees only the subset of CL symbols used in the training pipeline.

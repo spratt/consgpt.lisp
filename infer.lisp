@@ -11,7 +11,7 @@
 
 ;;; ===== Load BPE merges =====
 
-(let ((merges-path (merge-pathnames "merges.lisp" *load-truename*)))
+(let ((merges-path (merge-pathnames "bpe-cache.sexp" *load-truename*)))
   (when (probe-file merges-path)
     (build-bpe-vocab (load-merges merges-path))))
 
@@ -24,7 +24,7 @@
 
 (init-model *next-id*)
 
-(let ((checkpoint-path (merge-pathnames "checkpoint.sexp" *load-truename*)))
+(let ((checkpoint-path (merge-pathnames "model-cache.sexp" *load-truename*)))
   (multiple-value-bind (step adam-m adam-v)
       (load-checkpoint checkpoint-path)
     (declare (ignore adam-m adam-v))
