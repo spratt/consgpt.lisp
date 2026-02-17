@@ -1,5 +1,5 @@
 ;;; train.lisp — Train the GPT model on Common Lisp source code
-;;; Usage: cat <training-files> | sbcl --script train.lisp
+;;; Usage: cat <training-files> | sbcl --dynamic-space-size 16384 --script train.lisp
 
 (load (merge-pathnames "preprocess.lisp" *load-truename*))
 (load (merge-pathnames "lexer.lisp" *load-truename*))
@@ -7,6 +7,7 @@
 (load (merge-pathnames "bpe.lisp" *load-truename*))
 (load (merge-pathnames "autograd.lisp" *load-truename*))
 (load (merge-pathnames "model.lisp" *load-truename*))
+(load (merge-pathnames "checkpoint.lisp" *load-truename*))
 
 ;;; ===== Load BPE merges =====
 
@@ -51,37 +52,11 @@
           (push id ids))))
     (coerce (nreverse ids) 'simple-vector)))
 
-;;; ===== Reverse mapping for inference =====
-
-(defvar *id-to-token* (make-hash-table))
-
-(defun build-reverse-vocab ()
-  (clrhash *id-to-token*)
-  (maphash (lambda (name id) (setf (gethash id *id-to-token*) name)) *vocab*)
-  (when *bpe-vocab*
-    (maphash (lambda (name id) (setf (gethash id *id-to-token*) name)) *bpe-vocab*))
-  (setf (gethash *bos-id* *id-to-token*) "<BOS>"))
-
-(defun decode-ids (ids)
-  "Convert list of token IDs to a string with heuristic spacing."
-  (let ((tokens (mapcar (lambda (id) (gethash id *id-to-token* "<?>")) ids))
-        (no-space-after '("(" "'" "`" "#'" "#(" "#\\"))
-        (no-space-before '(")")))
-    (with-output-to-string (out)
-      (loop for (tok . rest) on tokens
-            do (write-string tok out)
-            when (and rest
-                      (not (member tok no-space-after :test #'string=))
-                      (not (member (car rest) no-space-before :test #'string=)))
-            do (write-char #\Space out)))))
-
 ;;; ===== Tokenize training data =====
 
 (format t "reading training data...~%")
 (defvar *all-ids* (encode-text (read-stream *standard-input*)))
 (format t "corpus: ~D token IDs~%" (length *all-ids*))
-
-(build-reverse-vocab)
 
 ;;; ===== Initialize model =====
 
@@ -95,11 +70,26 @@
 (defvar *beta1* 0.9d0)
 (defvar *beta2* 0.999d0)
 (defvar *eps-adam* 1.0d-8)
+(defvar *checkpoint-interval* 10)
 
 (defvar *adam-m*
   (make-array *num-params* :element-type 'double-float :initial-element 0.0d0))
 (defvar *adam-v*
   (make-array *num-params* :element-type 'double-float :initial-element 0.0d0))
+
+;;; ===== Load checkpoint if available =====
+
+(defvar *start-step* 0)
+(defvar *checkpoint-path*
+  (merge-pathnames "checkpoint.sexp" *load-truename*))
+
+(multiple-value-bind (saved-step loaded-m loaded-v)
+    (load-checkpoint *checkpoint-path*)
+  (when saved-step
+    (format t "resuming from checkpoint: step ~D~%" saved-step)
+    (setf *start-step* saved-step)
+    (setf *adam-m* loaded-m)
+    (setf *adam-v* loaded-v)))
 
 ;;; ===== Batch extraction =====
 
@@ -112,12 +102,17 @@
 
 ;;; ===== Training loop =====
 
-(format t "training: ~D steps, seq-len ~D~%" *num-steps* *train-seq-len*)
-(format t "initial loss should be ~~ ~,2F (random guessing over ~D tokens)~%"
-        (log (float *vocab-size* 0.0d0)) *vocab-size*)
+(defvar *total-steps* (+ *start-step* *num-steps*))
 
-(dotimes (step *num-steps*)
-  (let ((loss-val 0.0d0))
+(format t "training: ~D steps (~D to ~D), seq-len ~D~%"
+        *num-steps* (1+ *start-step*) *total-steps* *train-seq-len*)
+(when (zerop *start-step*)
+  (format t "initial loss should be ~~ ~,2F (random guessing over ~D tokens)~%"
+          (log (float *vocab-size* 0.0d0)) *vocab-size*))
+
+(dotimes (i *num-steps*)
+  (let ((step (+ *start-step* i))
+        (loss-val 0.0d0))
     (let* ((batch (get-batch step))
            (n *train-seq-len*)
            (cache-keys (make-array *n-layer* :initial-element nil))
@@ -133,52 +128,32 @@
       ;; Backward
       (backward loss)
       (setf loss-val (val-data loss))
-      ;; Adam update with linear LR decay
+      ;; Adam update with linear LR decay (relative to this run)
       (let ((lr-t (* *learning-rate*
-                     (- 1.0d0 (/ (float step 0.0d0)
+                     (- 1.0d0 (/ (float i 0.0d0)
                                  (float *num-steps* 0.0d0))))))
-        (dotimes (i *num-params*)
-          (let* ((p (svref *params* i))
+        (dotimes (j *num-params*)
+          (let* ((p (svref *params* j))
                  (g (val-grad p))
-                 (mi (+ (* *beta1* (aref *adam-m* i))
+                 (mi (+ (* *beta1* (aref *adam-m* j))
                          (* (- 1.0d0 *beta1*) g)))
-                 (vi (+ (* *beta2* (aref *adam-v* i))
+                 (vi (+ (* *beta2* (aref *adam-v* j))
                          (* (- 1.0d0 *beta2*) (* g g))))
+                 ;; Bias correction uses absolute step count
                  (m-hat (/ mi (- 1.0d0 (expt *beta1*
                                               (float (1+ step) 0.0d0)))))
                  (v-hat (/ vi (- 1.0d0 (expt *beta2*
                                               (float (1+ step) 0.0d0))))))
-            (setf (aref *adam-m* i) mi)
-            (setf (aref *adam-v* i) vi)
+            (setf (aref *adam-m* j) mi)
+            (setf (aref *adam-v* j) vi)
             (setf (val-data p)
                   (- (val-data p)
                      (* lr-t (/ m-hat (+ (sqrt v-hat) *eps-adam*)))))
             (setf (val-grad p) 0.0d0)))))
-    (format t "step ~4D / ~4D | loss ~,4F~%" (1+ step) *num-steps*
-            loss-val)))
+    (format t "step ~4D / ~4D | loss ~,4F~%" (1+ step) *total-steps* loss-val)
+    (when (zerop (mod (1+ i) *checkpoint-interval*))
+      (save-checkpoint *checkpoint-path* (1+ step) *adam-m* *adam-v*))))
 
-;;; ===== Inference =====
-
-(defvar *temperature* 0.8d0)
-
-(format t "~%--- inference ---~%")
-
-(dotimes (sample-idx 5)
-  (let ((cache-keys (make-array *n-layer* :initial-element nil))
-        (cache-vals (make-array *n-layer* :initial-element nil))
-        (generated nil)
-        (token-id *bos-id*))
-    (loop for pos-id below *block-size*
-          for logits = (gpt token-id pos-id cache-keys cache-vals)
-          for scaled = (mapcar (lambda (v) (vdiv v *temperature*)) logits)
-          for probs = (softmax scaled)
-          for weights = (mapcar #'val-data probs)
-          for next-id = (weighted-choice weights)
-          do (if (= next-id *bos-id*)
-                 (return)
-                 (progn
-                   (push next-id generated)
-                   (setf token-id next-id))))
-    (format t "sample ~D: ~A~%"
-            (1+ sample-idx)
-            (decode-ids (nreverse generated)))))
+;; Save final checkpoint if not already saved at the last interval
+(unless (zerop (mod *num-steps* *checkpoint-interval*))
+  (save-checkpoint *checkpoint-path* *total-steps* *adam-m* *adam-v*))

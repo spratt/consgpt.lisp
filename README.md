@@ -46,7 +46,21 @@ cat <training-files> | sbcl --dynamic-space-size 16384 --script train.lisp
 
 The `--dynamic-space-size 16384` flag increases SBCL's heap to 16GB. The scalar autograd engine builds a computation graph of millions of Value nodes per training step, which exceeds the default 1GB heap.
 
+Training saves checkpoints every 10 steps to `checkpoint.sexp`. To resume training from where you left off, just run the same command again — it picks up automatically.
+
 Training configuration (sequence length, number of steps, learning rate, etc.) can be edited at the top of `train.lisp`.
+
+## Inference
+
+Generate text from a trained model:
+
+```
+sbcl --script infer.lisp
+```
+
+Requires a `checkpoint.sexp` from a previous training run. No stdin pipe needed — the vocabulary is reconstructed from the tokenizer modules and BPE merges.
+
+Inference configuration (temperature, number of samples) can be edited at the top of `infer.lisp`.
 
 ## Tests
 

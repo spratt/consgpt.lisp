@@ -1,4 +1,5 @@
 merges.lisp
+checkpoint.sexp
 *.FASL
 *.fasl
 *.lisp-temp
