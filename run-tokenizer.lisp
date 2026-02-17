@@ -1,22 +1,18 @@
 ;;; run-tokenizer.lisp — CLI for the symbol-level tokenizer
-;;; Usage: sbcl --script run-tokenizer.lisp <input-file>
+;;; Usage: cat <input-file> | sbcl --script run-tokenizer.lisp
 
 (load (merge-pathnames "preprocess.lisp" *load-truename*))
 (load (merge-pathnames "lexer.lisp" *load-truename*))
 (load (merge-pathnames "symbol-tokenizer.lisp" *load-truename*))
 
-(defun read-file (path)
-  (with-open-file (s path :direction :input)
-    (let* ((len (file-length s))
-           (buf (make-string len)))
-      (subseq buf 0 (read-sequence buf s)))))
+(defun read-stream (stream)
+  (with-output-to-string (out)
+    (loop for line = (read-line stream nil nil)
+          while line
+          do (write-string line out)
+             (terpri out))))
 
-(let* ((path (or (second sb-ext:*posix-argv*)
-                 (progn
-                   (format *error-output*
-                           "Usage: sbcl --script run-tokenizer.lisp <file>~%")
-                   (sb-ext:exit :code 1))))
-       (text (read-file path))
+(let* ((text (read-stream *standard-input*))
        (cleaned (strip-comment-lines text))
        (tokens (tokenize cleaned))
        (n-known 0)

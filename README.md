@@ -13,7 +13,7 @@ See [DESIGN.md](DESIGN.md) for design decisions and rationale.
 The symbol-level tokenizer assigns fixed integer IDs to known CL symbols, syntax tokens, and keywords. Unknown tokens (user-defined names, numbers, strings) are emitted as raw strings for a future BPE pass.
 
 ```
-sbcl --script run-tokenizer.lisp <input-file>
+cat <input-file> | sbcl --script run-tokenizer.lisp
 ```
 
 Output format:

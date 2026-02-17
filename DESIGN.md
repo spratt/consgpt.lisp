@@ -42,7 +42,17 @@ The training pipeline is written in Common Lisp and serves double duty: it train
 
 This means the training code must be idiomatic CL — no FFI calls, no external DSLs, no code that the model couldn't learn to write itself. Performance-critical infrastructure (BLAS bindings, file I/O wrappers) should be isolated from the code the model trains on.
 
-## 4. Tokenization
+## 4. No implementation-specific extensions
+
+All code uses only ANSI Common Lisp — no `sb-ext:`, `sb-sys:`, or other SBCL-specific packages. This keeps the codebase within the 978-symbol COMMON-LISP vocabulary and ensures it could run on any conforming implementation (SBCL, CCL, ECL, etc.).
+
+In practice this means:
+- **No `sb-ext:*posix-argv*`**: scripts read from `*standard-input*` instead of taking file arguments. Input is piped via the shell (e.g., `cat file.lisp | sbcl --script run-tokenizer.lisp`).
+- **No `sb-ext:exit`**: scripts terminate naturally when execution reaches the end of the file.
+
+The only SBCL-specific surface is the `sbcl --script` invocation itself, which is a shell concern, not a language concern.
+
+## 5. Tokenization
 
 The 978 CL symbols are identifiers, not a complete tokenization. A real program also contains syntax characters (`(`, `)`, `'`, `` ` ``, `,`, `#'`, `#\`, `#(`), user-defined names, number literals, string literals, and keywords. We use a two-pass tokenizer:
 
@@ -85,11 +95,11 @@ The tokenizer is split into four reusable modules:
 
 Each module is a plain `.lisp` file with no dependencies on the others (except `run-tokenizer.lisp` which loads all three). Modules are loaded via `(load (merge-pathnames "file.lisp" *load-truename*))` so they resolve relative to the loading file's directory. This allows future scripts (e.g., a BPE trainer) to reuse `lexer.lisp` and `symbol-tokenizer.lisp` by loading them the same way.
 
-## 5. Model size
+## 6. Model size
 
 To be determined. Total vocabulary size (~300-600 tokens after both tokenizer passes) determines the embedding and output matrix dimensions. The remaining architectural decisions (n_embd, n_layer, n_head, context length) will determine the total parameter count, which in turn determines whether CPU-only training is feasible.
 
-## 6. Training data
+## 7. Training data
 
 The training corpus will include:
 - The consgpt.lisp training pipeline itself
